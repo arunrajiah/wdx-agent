@@ -38,7 +38,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = "0.4.8"
+VERSION = "0.5.0"
 BATCH = 500
 
 
@@ -118,6 +118,8 @@ class Settings:
         self.api_token = a.get("api_token", "")
         self.frigate_labels_url = a.get("frigate_labels_url", "") or FRIGATE_BIRD_LABELS
         self.min_detection = a.getfloat("min_detection", fallback=0.2)
+        # Camera traps: images from this station less than this many seconds apart are one sequence (WDX 0.5 group). 0 = off.
+        self.sequence_gap = a.getint("sequence_gap_seconds", fallback=60)
         self.csv = {k[4:]: v for k, v in a.items() if k.startswith("csv_")}
         # Device health (WDX device-status): sent when device_id is set, from the Wildlife Network device registry.
         self.device_id = a.get("device_id", "")
@@ -189,6 +191,30 @@ def base_event(s: Settings, event_id: str, start: str, dep: dict, record_id: str
         "license": s.license,
         **({"test": True} if s.test else {}),
     }
+
+
+def set_group(ev: dict, group_id: str, kind: str) -> dict:
+    """WDX 0.5 group: events of one burst, visit or bout, counted once per species by the receiver.
+    The id only has to be unique within this station (deployment) of this source."""
+    ev["wdx"] = "0.5"
+    ev["group"] = {"groupId": group_id, "type": kind}
+    return ev
+
+
+def sequence_ids(items: list, gap: int) -> list:
+    """items: (datetime, image name) per event. Images at most `gap` seconds after the previous one are one
+    sequence; returns a stable id per item (from the sequence's first image), or None for all when gap is 0."""
+    if gap <= 0:
+        return [None] * len(items)
+    ids: list = [None] * len(items)
+    prev = cur = None
+    for i in sorted(range(len(items)), key=lambda i: (items[i][0], items[i][1])):
+        t, name = items[i]
+        if cur is None or (t - prev).total_seconds() > gap:
+            cur = "seq-" + hashlib.sha256(f"{name}|{t.isoformat()}".encode()).hexdigest()[:12]
+        ids[i] = cur
+        prev = t
+    return ids
 
 
 # --- sources: each yields (cursor, event) with cursor strictly increasing ---------------------------------
@@ -319,18 +345,22 @@ def read_speciesnet(s: Settings, cursor):
                 continue
             img = Path(p.get("filepath", ""))
             try:
-                start = datetime.fromtimestamp(img.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+                when = datetime.fromtimestamp(img.stat().st_mtime).astimezone()
             except OSError:
-                start = datetime.fromtimestamp(mtime).astimezone().isoformat(timespec="seconds")
+                when = datetime.fromtimestamp(mtime).astimezone()
             rid = hashlib.sha256(f"{f}:{p.get('filepath')}".encode()).hexdigest()[:16]
-            ev = base_event(s, f"{s.source}:{s.station_id}:{rid}", start, dep, rid)
+            ev = base_event(s, f"{s.source}:{s.station_id}:{rid}", when.isoformat(timespec="seconds"), dep, rid)
             det = {"scientificName": f"{genus.capitalize()} {species}".strip(), "taxonRank": "species" if species else "genus",
                    "confidence": float(score), "classifier": {"name": "SpeciesNet", "version": str(p.get("model_version", "unknown"))}}
             if common:
                 det["vernacularName"] = common
             ev["detection"] = det
             ev["media"] = {"mediaType": "image", "fileName": img.name or "unknown.jpg"}
-            file_events.append(ev)
+            file_events.append((when, str(img), ev))
+        for gid, (_, _, ev) in zip(sequence_ids([(w, n) for w, n, _ in file_events], s.sequence_gap), file_events):
+            if gid:
+                set_group(ev, gid, "sequence")
+        file_events = [ev for _, _, ev in file_events]
         seen[str(f)] = mtime
         for ev in file_events:
             sent += 1
@@ -400,6 +430,8 @@ def read_batdetect2(s: Settings, cursor):
                                "confidence": min(1.0, g["prob"]),
                                "classifier": {"name": s.classifier or "BatDetect2", "version": s.classifier_version}}
             ev["media"] = {"mediaType": "audio", "fileName": os.path.basename(rec)}
+            # The calls of one recording form a bout; each species in it is still its own event.
+            set_group(ev, "bout-" + hashlib.sha256(rec.encode()).hexdigest()[:12], "bout")
             file_events.append(ev)
         seen[str(f)] = mtime
         for ev in file_events:
@@ -627,6 +659,7 @@ def read_frigate(s: Settings, cursor):
         if isinstance(box, list) and len(box) == 4:
             media["region"] = {"type": "box", "coordinates": [float(v) for v in box], "units": "normalized"}
         ev["media"] = media
+        set_group(ev, f"frigate-{rid}", "sequence")  # one Frigate event (one tracked object) is one sequence
         yield start, ev
 
 
@@ -692,7 +725,11 @@ def read_megadetector(s: Settings, cursor):
                 if isinstance(bbox, list) and len(bbox) == 4:
                     media["region"] = {"type": "box", "coordinates": [float(v) for v in bbox], "units": "normalized"}
                 ev["media"] = media
-                file_events.append(ev)
+                file_events.append((when, name, ev))
+        for gid, (_, _, ev) in zip(sequence_ids([(w, n) for w, n, _ in file_events], s.sequence_gap), file_events):
+            if gid:
+                set_group(ev, gid, "sequence")
+        file_events = [ev for _, _, ev in file_events]
         seen[str(f)] = mtime
         if not file_events:
             yield dict(seen), None  # nothing to send, but remember the file

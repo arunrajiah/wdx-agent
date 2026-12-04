@@ -549,3 +549,76 @@ class StartAfter(unittest.TestCase):
         s = settings(tmp, "ndjson", "x", "start_after = soon\n")
         self.assertIsNone(s.start_after)
         self.assertTrue(agent.after_start(s, {"eventStart": "2020-01-01T00:00:00Z"}))
+
+
+class Groups(unittest.TestCase):
+    """WDX 0.5 group: bursts and bouts are marked so the receiver counts them once per species."""
+
+    def test_sequence_ids(self):
+        t = lambda m, sec: datetime(2026, 5, 1, 21, m, sec, tzinfo=timezone.utc)
+        items = [(t(10, 30), "b"), (t(10, 0), "a"), (t(12, 0), "c"), (t(10, 50), "d")]
+        ids = agent.sequence_ids(items, 60)
+        self.assertEqual(ids[0], ids[1])
+        self.assertEqual(ids[0], ids[3])  # 20 s after the previous image, though 50 s after the first
+        self.assertNotEqual(ids[0], ids[2])
+        self.assertEqual(ids, agent.sequence_ids(items, 60))  # stable across runs
+        self.assertEqual(agent.sequence_ids([(t(10, 0), "a")], 0), [None])
+
+    def test_megadetector_burst_is_one_sequence(self):
+        tmp = tempfile.mkdtemp()
+        folder = Path(tmp) / "md"
+        folder.mkdir()
+        img = lambda f, when, cls: {"file": f, "datetime": when, "detections": [{"category": "1", "conf": 0.9, "classifications": [[cls, 0.9]]}]}
+        (folder / "out.json").write_text(json.dumps({
+            "detection_categories": {"1": "animal"}, "classification_categories": {"0": "Vulpes vulpes", "1": "Meles meles"},
+            "images": [img("IMG_1.JPG", "2026:05:01 21:10:00", "0"), img("IMG_2.JPG", "2026:05:01 21:10:02", "0"),
+                       img("IMG_3.JPG", "2026:05:01 21:10:04", "1"), img("IMG_4.JPG", "2026:05:01 22:00:00", "0")]}))
+        s = settings(tmp, "megadetector", str(folder), "latitude = 51.5\nlongitude = -0.1\n")
+        evs = [e for _, e in agent.SOURCES["megadetector"](s, None) if e]
+        self.assertEqual(len(evs), 4)
+        self.assertTrue(all(e["wdx"] == "0.5" and e["group"]["type"] == "sequence" for e in evs))
+        self.assertEqual(len({e["group"]["groupId"] for e in evs[:3]}), 1)  # fox, fox, badger in one burst
+        self.assertNotEqual(evs[0]["group"]["groupId"], evs[3]["group"]["groupId"])
+        s0 = settings(tmp, "megadetector", str(folder), "latitude = 51.5\nlongitude = -0.1\nsequence_gap_seconds = 0\n")
+        self.assertTrue(all("group" not in e for _, e in agent.SOURCES["megadetector"](s0, None) if e))
+
+    def test_speciesnet_images_close_together_share_a_sequence(self):
+        tmp = tempfile.mkdtemp()
+        cam = Path(tmp) / "cam"
+        cam.mkdir()
+        for i, t in enumerate([1790000000, 1790000003, 1790000500]):
+            p = cam / f"{i}.JPG"
+            p.write_bytes(b"x")
+            os.utime(p, (t, t))
+        label = "u;mammalia;carnivora;felidae;panthera;pardus;leopard"
+        (cam / "predictions.json").write_text(json.dumps({"predictions": [
+            {"filepath": str(cam / f"{i}.JPG"), "prediction": label, "prediction_score": 0.9} for i in range(3)]}))
+        s = settings(tmp, "speciesnet", str(cam), "latitude = 11.41\nlongitude = 76.69\n")
+        ids = [e["group"]["groupId"] for _, e in agent.read_speciesnet(s, None)]
+        self.assertEqual(ids[0], ids[1])
+        self.assertNotEqual(ids[0], ids[2])
+
+    def test_batdetect2_recording_is_a_bout(self):
+        b = BatDetect2()
+        b.setUp()
+        s = settings(b.tmp, "batdetect2", str(b.out), "latitude = 51.5\nlongitude = -0.1\n")
+        evs = [e for _, e in agent.read_batdetect2(s, None)]
+        self.assertEqual({e["group"]["type"] for e in evs}, {"bout"})
+        self.assertEqual(len({e["group"]["groupId"] for e in evs}), 1)
+        self.assertEqual({e["wdx"] for e in evs}, {"0.5"})
+
+    def test_frigate_event_is_a_sequence(self):
+        tmp = tempfile.mkdtemp()
+        s = settings(tmp, "frigate", "http://frigate:5000", "latitude = 40.7\nlongitude = -74.0\nspecies_map = " + tmp + "/map.csv\n")
+        Path(tmp, "map.csv").write_text("deer,Odocoileus virginianus\n")
+        Path(tmp, "frigate_bird_labels.txt").write_text("")
+        now = 1790000000.0
+        events = [{"id": "abc", "label": "deer", "start_time": now + 1, "end_time": now + 9, "data": {"top_score": 0.9}}]
+        orig = agent.frigate_get
+        agent.frigate_get = lambda s_, path: events if path.startswith("/api/events") else "0.16.0"
+        try:
+            ev = [e for _, e in agent.SOURCES["frigate"](s, now) if e][0]
+        finally:
+            agent.frigate_get = orig
+        self.assertEqual(ev["group"], {"groupId": "frigate-abc", "type": "sequence"})
+        self.assertEqual(ev["wdx"], "0.5")

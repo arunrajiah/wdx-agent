@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 (2026-12-04)
+
+- Sends the WDX 0.5 `group` field, so a receiver counts a burst once per species instead of once per image or call. Camera trap images (MegaDetector, SpeciesNet) taken at most `sequence_gap_seconds` (default 60) apart from the same station form one `sequence`; each Frigate event is one `sequence`; the species found in one BatDetect2 recording share a `bout`. Events with a group are sent as `"wdx": "0.5"`; set `sequence_gap_seconds = 0` to keep sending camera events without it.
+- Needs a receiver that accepts WDX 0.5 (Wildlife Network does). Other sources are unchanged.
+
 ## 0.4.8 (2026-11-22)
 
 - Catches up much faster when many rows are skipped. The agent only went straight on to the next batch when the last one sent 500 detections; a batch of mostly skipped rows (below `min_confidence`, unlikely for the location, or before `start_after`) made it wait a whole interval. A station that installs the agent with `start_after` and a large history now reaches new detections in seconds or minutes instead of hours.

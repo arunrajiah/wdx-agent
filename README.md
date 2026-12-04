@@ -132,6 +132,7 @@ How the agent treats these files:
 - Only animal boxes with a detection score of at least `min_detection` (default 0.2) count, and only their top classification. Each image gives one event per species, with the best score, if it reaches `min_confidence`.
 - Class names must name a taxon: a scientific name (`Vulpes vulpes`), `Common (Scientific)`, `Scientific (Common)`, or a SpeciesNet taxonomy string. For models that use common names only, add a `species_map` CSV (`red fox,Vulpes vulpes`, one per line).
 - The time comes from the image's `datetime` field, else from the file name, else the image file's modification time. The animal's box is sent with the event; the image itself is not.
+- Images taken at most `sequence_gap_seconds` (default 60) after the previous one are marked as one sequence (WDX 0.5 `group`), so a burst of ten photos of one deer counts once. The same applies to SpeciesNet, and each Frigate event is one sequence. Set `sequence_gap_seconds = 0` to turn this off.
 
 ### Home camera with Frigate
 
@@ -170,7 +171,7 @@ curl -fsSL https://wlnw.org/agent/install.sh | WDX_SOURCE=batdetect2 WDX_PATH=/d
 
 How the agent treats bat data:
 
-- BatDetect2 reports every single call. A bat flying past produces many, so the agent sends **one event per species per recording**, with the highest class probability, and only if at least `min_calls` calls (default 2) pass `min_confidence`.
+- BatDetect2 reports every single call. A bat flying past produces many, so the agent sends **one event per species per recording**, with the highest class probability, and only if at least `min_calls` calls (default 2) pass `min_confidence`. The species of one recording share a bout (WDX 0.5 `group`).
 - The recording's start time is read from its file name (`20260930_213000.WAV`). AudioMoth names files in UTC; if your recorder uses local time, set `filename_timezone = local`. Without a time in the name, the file's modification time is used.
 - BatDetect2's default model is trained on UK bat species. Elsewhere, use a model trained for your species, or expect wrong names.
 - Species level identification of bats from calls is uncertain, particularly within *Myotis*. Consider a higher `min_confidence` (0.8) for bats.
@@ -267,6 +268,7 @@ Then install [wdx-agent.service](wdx-agent.service) into `/etc/systemd/system/`,
 | `min_calls` | `2` | `batdetect2` only: calls needed in a recording before a species is reported. |
 | `species_map` | empty | `megadetector` and `frigate`: CSV of label to scientific name, for labels that are not scientific names. |
 | `min_detection` | `0.2` | `megadetector` only: lowest MegaDetector box score that counts. |
+| `sequence_gap_seconds` | `60` | `megadetector` and `speciesnet`: images this close together form one sequence. `0` turns it off. |
 | `api_token` | empty | `frigate` only: bearer token for Frigate's authenticated port. |
 | `filename_timezone` | `utc` | `batdetect2` only: `utc` or `local`, for the time in recording file names. |
 | `notes_zone_before` | empty | BirdNET-Go `notes` datastore only: `<id> <zone>` pairs, comma separated (for example `1520 Etc/UTC`). Rows up to that id were written in that time zone instead of the local one. The Wildlife Network Base sets it when it changes its own time zone. |
