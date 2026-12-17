@@ -331,6 +331,10 @@ class StatusAndPickup(unittest.TestCase):
         self.assertEqual((st["kind"], st["deviceId"], st["queue"]["pending"]), ("device-status", "wnb_test", 3))
         self.assertEqual(st["battery"], {"percent": 81, "volts": 13.1})
         self.assertTrue(s.status_endpoint.endswith("/api/v1/devices/status"))
+        # Detections already shared from a phone (at or before start_after) are not counted as waiting.
+        s.start_after = agent.parse_start_after("2026-12-01T00:00:00Z")
+        self.assertEqual(agent.collect_status(s)["queue"]["pending"], 0)
+        s.start_after = None
         batch = agent.pending_batch(s)
         agent.save_cursor(s, batch[1][0])
         self.assertEqual(len(agent.pending_batch(s)), 1)
