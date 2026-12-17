@@ -915,7 +915,7 @@ def collect_status(s: Settings) -> dict:
             pass
     try:
         # Rows waiting to be sent: a cheap upper bound from one batch read (BATCH means "at least this many").
-        st["queue"] = {"pending": sum(1 for _, e in pending_batch(s) if e is not None)}
+        st["queue"] = {"pending": sum(1 for _, e in pending_batch(s) if e is not None and after_start(s, e))}
     except (OSError, sqlite3.Error, KeyError, SystemExit):
         pass  # no source yet, or a source that needs coordinates before it can be read: report the rest
     return st
