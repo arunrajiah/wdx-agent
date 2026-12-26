@@ -3,6 +3,8 @@
 #   curl -fsSL https://wlnw.org/agent/install.sh | bash
 # Detects BirdNET-Pi or BirdNET-Go, registers a device key, and installs a systemd service.
 # Override anything with env vars: WDX_SOURCE, WDX_PATH, WDX_LAT, WDX_LON, WDX_NAME, WDX_KEY, WDX_BASE,
+# WDX_KEY_PROMPT=1 (ask for the key without showing it) or WDX_KEY_FILE=/path (read it from a file); both keep the key
+# out of shell history, which WDX_KEY on the command line does not.
 # WDX_DEVICE_ID (from BirdEcho or the device registry: turns on health reports, so the app can show it is sending),
 # WDX_STATION_ID and WDX_START_AFTER (from BirdEcho when its phone already shared this station: same station, and
 # detections up to that time are not sent again).
@@ -43,8 +45,26 @@ if [ -z "$SOURCE" ] || { [ -z "$DBPATH" ] && { [ "$SOURCE" = birdnet-pi ] || [ "
 fi
 say "Found $SOURCE at $DBPATH"
 
+# Every value below ends up as one line of the ini file, so a line break in one could add settings of its own.
+oneline() { case "$2" in *$'\n'*|*$'\r'*) echo "$1 must be a single line"; exit 1 ;; esac; }
+
 NAME="${WDX_NAME:-$(hostname)}"
-KEY="${WDX_KEY:-}"
+KEY="${WDX_KEY:-}"; unset WDX_KEY
+if [ -n "${WDX_KEY_FILE:-}" ]; then
+  [ -r "$WDX_KEY_FILE" ] || { echo "Cannot read the key file $WDX_KEY_FILE"; exit 1; }
+  KEY="$(head -n 1 "$WDX_KEY_FILE" | tr -d '\r')"; KEY="${KEY#"${KEY%%[![:space:]]*}"}"; KEY="${KEY%"${KEY##*[![:space:]]}"}"
+  [ -n "$KEY" ] || { echo "The key file $WDX_KEY_FILE is empty"; exit 1; }
+elif [ -n "${WDX_KEY_PROMPT:-}" ]; then
+  # stdin is this script when it is piped from curl, so ask on the terminal.
+  { exec 3</dev/tty; } 2>/dev/null || { echo "WDX_KEY_PROMPT needs a terminal; use WDX_KEY_FILE=/path instead"; exit 1; }
+  printf 'Paste the device key and press Enter (it is not shown): ' >/dev/tty
+  IFS= read -rs KEY <&3 || true; exec 3<&-; echo >/dev/tty
+  [ -n "$KEY" ] || { echo "No key given"; exit 1; }
+fi
+for v in "source:$SOURCE" "path:$DBPATH" "name:$NAME" "key:$KEY" "WDX_DEVICE_ID:${WDX_DEVICE_ID:-}" \
+         "WDX_STATION_ID:${WDX_STATION_ID:-}" "WDX_START_AFTER:${WDX_START_AFTER:-}" "WDX_LAT:${WDX_LAT:-}" "WDX_LON:${WDX_LON:-}" "WDX_BASE:$BASE"; do
+  oneline "${v%%:*}" "${v#*:}"
+done
 # Re-running the installer keeps the existing key unless a new one is given (no second registration).
 if [ -z "$KEY" ] && [ -f "$CONF" ]; then
   KEY="$(sudo sed -n 's/^api_key *= *//p' "$CONF" | head -1)"
@@ -63,12 +83,35 @@ except Exception as e:
     sys.stderr.write(f"registration failed: {e}\n"); sys.exit(1)
 PY
 )"
+  oneline key "$KEY"
 fi
 
 say "Installing to /opt/wdx-agent"
 sudo mkdir -p /opt/wdx-agent
 sudo curl -fsSL "$BASE/agent/wdx_agent.py" -o /opt/wdx-agent/wdx_agent.py
 sudo chmod 755 /opt/wdx-agent/wdx_agent.py
+
+# Sets "key = value" lines in an ini file in place (owner and mode kept). endpoint_migrate only replaces an endpoint
+# that still points at the old wildnetwork.arunrajiah.com address.
+INI_SET='
+import re, sys
+path = sys.argv[1]
+pairs = sys.stdin.read().split("\n")
+updates = list(zip(pairs[0::2], pairs[1::2]))
+lines = open(path).read().splitlines()
+for k, v in updates:
+    migrate = k == "endpoint_migrate"
+    name = "endpoint" if migrate else k
+    pat = re.compile(r"^" + re.escape(name) + r" *=")
+    hit = False
+    for i, line in enumerate(lines):
+        if pat.match(line) and (not migrate or "wildnetwork.arunrajiah.com" in line):
+            lines[i] = name + " = " + v; hit = True
+    if not hit and not migrate and not any(pat.match(l) for l in lines):
+        lines.append(name + " = " + v)
+with open(path, "w") as f:
+    f.write("\n".join(lines) + "\n")
+'
 
 if [ ! -f "$CONF" ]; then
   # An empty "latitude =" cannot be read as a number, so leave the lines commented out when none are given.
@@ -96,16 +139,12 @@ INI
   sudo chmod 640 "$CONF"; sudo chown "root:$(id -gn "$RUN_USER")" "$CONF"
 else
   say "Updating existing $CONF (key and server address; other settings kept)"
-  sudo sed -i "s|^api_key *=.*|api_key = $KEY|; s|^endpoint *=.*wildnetwork\.arunrajiah\.com.*|endpoint = $BASE/api/v1/events|" "$CONF"
-  if [ -n "${WDX_DEVICE_ID:-}" ]; then
-    if sudo grep -q "^device_id *=" "$CONF"; then sudo sed -i "s|^device_id *=.*|device_id = $WDX_DEVICE_ID|" "$CONF"
-    else echo "device_id = $WDX_DEVICE_ID" | sudo tee -a "$CONF" >/dev/null; fi
-  fi
-  for kv in "station_id=${WDX_STATION_ID:-}" "start_after=${WDX_START_AFTER:-}"; do
-    k="${kv%%=*}"; v="${kv#*=}"; [ -n "$v" ] || continue
-    if sudo grep -q "^$k *=" "$CONF"; then sudo sed -i "s|^$k *=.*|$k = $v|" "$CONF"
-    else echo "$k = $v" | sudo tee -a "$CONF" >/dev/null; fi
-  done
+  # Values go in on stdin as key/value line pairs (never on a command line, which would show the key in the process list)
+  # and are set by python, so no character in them is special. A key missing from the file is added at the end.
+  { printf 'api_key\n%s\n' "$KEY"; printf 'endpoint_migrate\n%s\n' "$BASE/api/v1/events"
+    for kv in "device_id=${WDX_DEVICE_ID:-}" "station_id=${WDX_STATION_ID:-}" "start_after=${WDX_START_AFTER:-}"; do
+      if [ -n "${kv#*=}" ]; then printf '%s\n%s\n' "${kv%%=*}" "${kv#*=}"; fi
+    done; } | sudo python3 -c "$INI_SET" "$CONF"
 fi
 sudo mkdir -p /var/lib/wdx-agent && sudo chown "$RUN_USER" /var/lib/wdx-agent
 
@@ -116,9 +155,10 @@ if ! sudo -u "$RUN_USER" python3 /opt/wdx-agent/wdx_agent.py --config "$CONF" --
   echo "Fix the path (WDX_PATH=...) and run the installer again."; exit 1
 fi
 say "Checking the key with $BASE"
-CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/events" -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '[]' || echo 000)"
+# The header goes in on stdin (printf is a shell builtin), so the key is not on curl's command line.
+CODE="$(printf 'authorization: Bearer %s\n' "$KEY" | curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/events" -H @- -H 'content-type: application/json' -d '[]' || echo 000)"
 case "$CODE" in
-  401|403) echo "The server did not accept this key. Make a new one in BirdEcho or at $BASE/contribute and run the installer again with WDX_KEY=<key>."; exit 1 ;;
+  401|403) echo "The server did not accept this key. Make a new one in BirdEcho or at $BASE/contribute and run the installer again with WDX_KEY_PROMPT=1 in front of bash."; exit 1 ;;
   000) echo "Could not reach $BASE. Check the internet connection; the agent will keep trying once it is running." ;;
 esac
 
