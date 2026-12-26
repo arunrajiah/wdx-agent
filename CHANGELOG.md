@@ -1,5 +1,11 @@
 # Changelog
 
+## Installer (2026-12-26)
+
+- `WDX_KEY_PROMPT=1` asks for the key without showing it, and `WDX_KEY_FILE=/path` reads it from a file, so the key stays out of shell history. `WDX_KEY` still works.
+- The key check sends the authorization header on stdin, so the key is not in the process list.
+- Updating an existing `/etc/wdx-agent.ini` no longer uses sed: values with `|`, `&` or `\` are written as they are, and values with a line break are refused.
+
 ## 0.5.0 (2026-12-04)
 
 - Sends the WDX 0.5 `group` field, so a receiver counts a burst once per species instead of once per image or call. Camera trap images (MegaDetector, SpeciesNet) taken at most `sequence_gap_seconds` (default 60) apart from the same station form one `sequence`; each Frigate event is one `sequence`; the species found in one BatDetect2 recording share a `bout`. Events with a group are sent as `"wdx": "0.5"`; set `sequence_gap_seconds = 0` to keep sending camera events without it.

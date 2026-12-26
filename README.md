@@ -55,9 +55,17 @@ The installer:
 4. checks that it can read the detections and that the server accepts the key, and says plainly what to fix if not,
 5. installs and starts a `wdx-agent` systemd service.
 
+**Already have a key** (from BirdEcho or the API)? Let the installer ask for it, so it is not saved in your shell history:
+
+```bash
+curl -fsSL https://wlnw.org/agent/install.sh | WDX_KEY_PROMPT=1 bash
+```
+
+Paste the key when asked; it is not shown. Or keep the key in a file that only you can read and pass `WDX_KEY_FILE=/path/to/key` instead (the first line is used). `WDX_KEY=<key>` still works, but the key then stays in your shell history.
+
 The BirdEcho app gives you this command with your station's key and device id filled in (`WDX_KEY=... WDX_DEVICE_ID=...`). The device id turns on health reports, so BirdEcho can show whether the station is sending.
 
-**Updating or changing the key.** Run the same command again. It keeps your settings and your key, takes a new key when you pass `WDX_KEY`, and moves agents that still send to the old `wildnetwork.arunrajiah.com` address to wlnw.org. Once a day the agent checks `https://wlnw.org/agent/VERSION`; when a newer version exists, the log says so (`journalctl -u wdx-agent`), and health reports include it.
+**Updating or changing the key.** Run the same command again. It keeps your settings and your key, takes a new key when you pass `WDX_KEY_PROMPT=1` or `WDX_KEY_FILE`, and moves agents that still send to the old `wildnetwork.arunrajiah.com` address to wlnw.org. Once a day the agent checks `https://wlnw.org/agent/VERSION`; when a newer version exists, the log says so (`journalctl -u wdx-agent`), and health reports include it.
 
 Your detections appear on the map within a minute or two. Watch the agent work:
 
@@ -65,7 +73,7 @@ Your detections appear on the map within a minute or two. Watch the agent work:
 journalctl -u wdx-agent -f
 ```
 
-Prefer to read before you run? The installer is [install.sh](install.sh), about 80 lines. You can also do every step by hand, see [Manual install](#manual-install).
+Prefer to read before you run? The installer is [install.sh](install.sh), about 200 lines. You can also do every step by hand, see [Manual install](#manual-install).
 
 ## Capture setups
 
